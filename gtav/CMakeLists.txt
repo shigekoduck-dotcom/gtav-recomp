@@ -59,6 +59,8 @@ set(GTAV_SOURCES
     src/wait_profile.cpp
     src/gpu_fence_wait.cpp
     src/native/stats.cpp
+    src/native/vulkan_driver.cpp
+    src/native/perf_log.cpp
     src/native/capture.cpp
     src/native/d3d_probe.cpp
     src/native/d3d_hooks.cpp
@@ -72,6 +74,20 @@ set(GTAV_SOURCES
     src/native/shader_compiler.cpp
     src/native/touch_controls.cpp
 )
+
+# This build's version for the logs (git describe of the checkout, at configure time).
+find_package(Git QUIET)
+set(GTAV_BUILD_VERSION "unknown")
+if(GIT_FOUND)
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                    OUTPUT_VARIABLE GTAV_BUILD_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NOT GTAV_BUILD_VERSION)
+        set(GTAV_BUILD_VERSION "unknown")
+    endif()
+endif()
+set_source_files_properties(src/native/perf_log.cpp PROPERTIES
+                            COMPILE_DEFINITIONS "GTAV_BUILD_VERSION=\"${GTAV_BUILD_VERSION}\"")
 
 if(WIN32)
     add_executable(gtav WIN32 ${GTAV_SOURCES})
@@ -96,6 +112,16 @@ elseif(ANDROID)
     endif()
     target_link_libraries(gtav PRIVATE android log)
     target_sources(gtav PRIVATE src/android_threads.cpp)
+    # Custom GPU drivers (--gtav_vulkan_driver, e.g. Mesa Turnip) through libadrenotools (BSD-2-Clause):
+    # tools/android/build_adrenotools.sh fetches it; its hook libraries go into the APK
+    # (tools/android/build_apk.sh), which must keep extractNativeLibs="true".
+    set(GTAV_ADRENOTOOLS_DIR "" CACHE PATH "libadrenotools source tree (empty: custom drivers are opened directly)")
+    if(GTAV_ADRENOTOOLS_DIR)
+        add_subdirectory(${GTAV_ADRENOTOOLS_DIR} ${CMAKE_BINARY_DIR}/adrenotools)
+        target_link_libraries(gtav PRIVATE adrenotools)
+        target_compile_definitions(gtav PRIVATE GTAV_ADRENOTOOLS=1)
+        add_dependencies(gtav main_hook file_redirect_hook gsl_alloc_hook hook_impl)
+    endif()
     target_link_options(gtav PRIVATE -Wl,--wrap=pthread_create)
 else()
     add_executable(gtav ${GTAV_SOURCES})
@@ -296,6 +322,8 @@ set(GTAV_BLIT_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/native_blit.hl
 set(GTAV_RECTLIST_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/native_rectlist.hlsl)
 set(GTAV_MEMORY_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/native_memory.hlsl)
 set(GTAV_MENU_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/native_menu.hlsl)
+# Present scalers (FSR 1 EASU, sharpening): HLSL 2018 for AMD's ffx_a.h (vector ternaries).
+set(GTAV_PRESENT_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/native_present.hlsl)
 # Optional: copy prebuilt headers from GTAV_PREBUILT_NATIVE_SHADERS instead of running dxc.
 set(GTAV_PREBUILT_NATIVE_SHADERS "" CACHE PATH "Directory of prebuilt native shader headers (skips dxc)")
 if(GTAV_PREBUILT_NATIVE_SHADERS)
@@ -341,7 +369,11 @@ add_custom_command(
     COMMAND ${GTAV_DXC}
             -T ps_6_0 -E PSDiagFlat -spirv -fspv-target-env=vulkan1.1 -Vn g_native_diag_flat_ps
             -Fh ${GTAV_NATIVE_SHADER_DIR}/native_diag_flat_ps.h ${GTAV_BLIT_HLSL}
+    COMMAND ${GTAV_DXC}
+            -T ps_6_0 -E PSPresent -HV 2018 -spirv -fspv-target-env=vulkan1.1 -Vn g_native_present_ps
+            -Fh ${GTAV_NATIVE_SHADER_DIR}/native_present_ps.h ${GTAV_PRESENT_HLSL}
     COMMAND ${CMAKE_COMMAND} -E echo "#pragma once" > ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
+    COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_present_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_digits_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_diag_flat_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_alpha_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
@@ -354,7 +386,9 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_blit_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_menu_vs.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
     COMMAND ${CMAKE_COMMAND} -E echo "#include \"native_menu_ps.h\"" >> ${GTAV_NATIVE_SHADER_DIR}/native_blit_shaders.h
-    DEPENDS ${GTAV_BLIT_HLSL} ${GTAV_RECTLIST_HLSL} ${GTAV_MEMORY_HLSL} ${GTAV_MENU_HLSL}
+    DEPENDS ${GTAV_BLIT_HLSL} ${GTAV_RECTLIST_HLSL} ${GTAV_MEMORY_HLSL} ${GTAV_MENU_HLSL} ${GTAV_PRESENT_HLSL}
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/fsr1/ffx_a.h
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/native/shaders/fsr1/ffx_fsr1.h
     VERBATIM)
 if(ANDROID)
     # No shaderInt64 on Adreno: lower the 64-bit address math of the device-address shaders.

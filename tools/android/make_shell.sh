@@ -39,4 +39,11 @@ cp "$DLL/game_interface/gtav_hooks.h" "$DLL/game_interface/gtav_game.exports" "$
 rsync -a --exclude='*.md' --exclude='*.txt' --exclude='.*' "$R/rexglue-sdk/thirdparty/simde/simde/" "$OUT/include/simde/"
 cp "$R/rexglue-sdk/thirdparty/simde/COPYING" "$OUT/LICENSES/simde.txt"
 cp "$R/rexglue-sdk/thirdparty/sdl3/LICENSE.txt" "$OUT/LICENSES/SDL.txt"
+cp "$R/gtav/src/native/shaders/fsr1/license.txt" "$OUT/LICENSES/AMD-FidelityFX-FSR1-MIT.txt"
+# libadrenotools (BSD-2-Clause), when the APK carries it (tools/android/build_adrenotools.sh).
+if unzip -l "$OUT/GTAV.apk" | grep -q "libmain_hook.so"; then
+  cp "$R/thirdparty/libadrenotools/LICENSE" "$OUT/LICENSES/libadrenotools-BSD-2-Clause.txt"
+  [ -f "$R/thirdparty/libadrenotools/lib/linkernsbypass/LICENSE" ] && \
+    cp "$R/thirdparty/libadrenotools/lib/linkernsbypass/LICENSE" "$OUT/LICENSES/linkernsbypass.txt"
+fi
 echo "android: $OUT ($(du -sh "$OUT" | cut -f1); APK $(du -sh "$OUT/GTAV.apk" | cut -f1))"

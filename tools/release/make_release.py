@@ -59,6 +59,8 @@ LICENSES = [
     (REPO / "LICENSE", "gtav-recomp-GPL-3.0.txt"),
     (SDK / "LICENSE", "ReXGlue-SDK.txt"),
     (XR / "LICENSE.md", "XenosRecomp.txt"),
+    # AMD FidelityFX FSR 1 (MIT): the present scaler's shader (gtav/src/native/shaders/fsr1).
+    (REPO / "gtav" / "src" / "native" / "shaders" / "fsr1" / "license.txt", "AMD-FidelityFX-FSR1-MIT.txt"),
 ]
 # Third-party code linked into the SDK runtime / codegen and XenosRecomp.
 SDK_THIRDPARTY = ["FFmpeg", "aes_128", "cli11", "crypto/des", "disasm", "disruptorplus", "dxbc", "fmt",

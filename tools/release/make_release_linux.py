@@ -74,6 +74,8 @@ LICENSES = [
     (REPO / "LICENSE", "gtav-recomp-GPL-3.0.txt"),
     (SDK / "LICENSE", "ReXGlue-SDK.txt"),
     (XR / "LICENSE.md", "XenosRecomp.txt"),
+    # AMD FidelityFX FSR 1 (MIT): the present scaler's shader (gtav/src/native/shaders/fsr1).
+    (REPO / "gtav" / "src" / "native" / "shaders" / "fsr1" / "license.txt", "AMD-FidelityFX-FSR1-MIT.txt"),
 ]
 
 FFMPEG_NOTICE_LINUX = FFMPEG_NOTICE.replace("rexruntimerd.dll", "librexruntime.so")

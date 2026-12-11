@@ -243,6 +243,18 @@ REXCVAR_DEFINE_INT32(gtav_native_max_anisotropy, 16, "GTAV",
 REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
                      "Native renderer (live): longest run of frames --gtav_native_hold_lost_frames repeats before "
                      "showing live frames (with the draws still compiling missing) until a complete frame");
+REXCVAR_DEFINE_INT32(gtav_native_force_anisotropy, 0, "GTAV",
+                     "Native renderer (live): anisotropic filtering for every linear-filtered mipmapped texture, "
+                     "also where the game asks for none (0 = the game's choice; 2, 4, 8, 16; still capped by "
+                     "--gtav_native_max_anisotropy and the GPU)");
+REXCVAR_DEFINE_DOUBLE(gtav_native_lod_bias, 0.0, "GTAV",
+                      "Native renderer (live): added to every texture's mip LOD bias (negative = sharper, "
+                      "positive = blurrier and less bandwidth; -2..2; ignored on MoltenVK)");
+REXCVAR_DEFINE_STRING(gtav_native_scaler, "bilinear", "GTAV",
+                      "Native renderer (live): how the game's picture is scaled to the window: bilinear | nearest | "
+                      "fsr (AMD FSR 1 EASU) | sharp (bilinear + contrast-adaptive sharpening)");
+REXCVAR_DEFINE_DOUBLE(gtav_native_sharpness, 0.5, "GTAV",
+                      "Native renderer (live): sharpening strength of --gtav_native_scaler=sharp (0..1)");
 REXCVAR_DEFINE_INT32(gtav_native_texture_min_lod, 0, "GTAV",
                      "Native renderer (live): mip levels skipped at the top of mipmapped textures (0 = full "
                      "resolution, 1 = half; cuts texture bandwidth on phones)");
@@ -1984,6 +1996,50 @@ struct Backend::Impl {
     list->drawInstanced(3, 1, 0, 0);
   }
 
+  // Present to the swap chain through --gtav_native_scaler (native_present.hlsl PSPresent) over the
+  // bound viewport.
+  std::unique_ptr<RenderShader> present_ps;
+  std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> present_pipelines;
+  void PresentTo(RenderCommandList* list, uint32_t descriptor, RenderFormat format) {
+    const std::string& scaler = REXCVAR_GET(gtav_native_scaler);
+    uint32_t mode = scaler == "nearest" ? 1 : scaler == "fsr" ? 2 : scaler == "sharp" ? 3 : 0;
+    if (mode == 0) {
+      BlitTo(list, descriptor, format);
+      return;
+    }
+    if (!present_ps)
+      present_ps = device->createShader(g_native_present_ps, sizeof(g_native_present_ps), "PSPresent",
+                                        RenderShaderFormat::SPIRV);
+    auto& pipeline = present_pipelines[uint32_t(format)];
+    if (!pipeline && present_ps) {
+      RenderGraphicsPipelineDesc desc;
+      desc.pipelineLayout = layout.get();
+      desc.vertexShader = blit_vs.get();
+      desc.pixelShader = present_ps.get();
+      desc.renderTargetCount = 1;
+      desc.renderTargetFormat[0] = format;
+      desc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+      pipeline = device->createGraphicsPipeline(desc);
+      REXLOG_INFO("[native] present scaler pipeline ({}): {}", scaler, pipeline ? "ready" : "FAILED");
+    }
+    if (!pipeline) {  // failed to build: keep presenting
+      BlitTo(list, descriptor, format);
+      return;
+    }
+    InvalidateDrawState();
+    list->setGraphicsPipelineLayout(layout.get());
+    list->setPipeline(pipeline.get());
+    list->setGraphicsDescriptorSet(texture_set.get(), 0);
+    list->setGraphicsDescriptorSet(texture_set.get(), 1);
+    list->setGraphicsDescriptorSet(texture_set.get(), 2);
+    list->setGraphicsDescriptorSet(sampler_set.get(), 3);
+    float sharpness = float(std::clamp(REXCVAR_GET(gtav_native_sharpness), 0.0, 1.0));
+    uint32_t push[6] = {descriptor, blit_sampler, 0, 0, 0, mode};
+    std::memcpy(&push[4], &sharpness, sizeof(float));
+    list->setGraphicsPushConstants(0, push, 0, sizeof(push));
+    list->drawInstanced(3, 1, 0, 0);
+  }
+
   // FPS counter (PSDigits) over the bound framebuffer, top-left corner at (x, y).
   std::unique_ptr<RenderShader> digits_ps;
   std::unique_ptr<RenderPipeline> digits_pipeline;
@@ -2687,7 +2743,15 @@ struct Backend::Impl {
     auto it = samplers.find(h);
     if (it != samplers.end()) return it->second;
     uint32_t index = uint32_t(sampler_objects.size());
-    if (index >= kSamplerDescriptors) return 0;
+    if (index >= kSamplerDescriptors) {
+      static bool warned = false;
+      if (!warned) {
+        warned = true;
+        REXLOG_WARN("[native] all {} sampler slots used (texture filtering / LOD bias changed often this "
+                    "session?): new samplers fall back to slot 0 until restart", kSamplerDescriptors);
+      }
+      return 0;
+    }
     sampler_objects.push_back(device->createSampler(desc));
     sampler_set->setSampler(index, sampler_objects.back().get());
     samplers[h] = index;
@@ -3122,6 +3186,14 @@ struct Backend::Impl {
       s.mipmapMode = mip_filter == 1 ? RenderMipmapMode::LINEAR : RenderMipmapMode::NEAREST;
     }
     s.maxAnisotropy = aniso >= 2 ? 1u << (aniso - 1) : 1;
+    // --gtav_native_force_anisotropy: only textures the game already filters linearly with mips
+    // (point-sampled lookups and single-level data stay exact).
+    if (const int32_t force = REXCVAR_GET(gtav_native_force_anisotropy);
+        force >= 2 && !base_map && s.minFilter == RenderFilter::LINEAR && s.magFilter == RenderFilter::LINEAR &&
+        float((words[4] >> 6) & 15) > float((words[4] >> 2) & 15)) {
+      s.mipmapMode = RenderMipmapMode::LINEAR;
+      s.maxAnisotropy = std::max<uint32_t>(s.maxAnisotropy, uint32_t(std::min(force, 16)));
+    }
     s.maxAnisotropy = std::min<uint32_t>(s.maxAnisotropy, uint32_t(std::max(1, REXCVAR_GET(gtav_native_max_anisotropy))));
     s.anisotropyEnabled = s.maxAnisotropy >= 2;
     s.minLOD = float((words[4] >> 2) & 15);
@@ -3132,7 +3204,8 @@ struct Backend::Impl {
     // bytes a fetch reads: the prologue's snow terrain (73 fetches a pixel) is bandwidth bound on phones.
     if (const int32_t skip = REXCVAR_GET(gtav_native_texture_min_lod); skip > 0 && !base_map && s.maxLOD > s.minLOD)
       s.minLOD = std::min(s.minLOD + float(skip), s.maxLOD);
-    s.mipLODBias = float(int32_t(words[4] << 10) >> 22) / 32.0f;
+    s.mipLODBias = float(int32_t(words[4] << 10) >> 22) / 32.0f +
+                   float(std::clamp(REXCVAR_GET(gtav_native_lod_bias), -2.0, 2.0));
     if (REXCVAR_GET(gtav_native_point_float32)) {
       switch (words[1] & 0x3F) {
         case 22:  // k_24_8
@@ -6105,6 +6178,10 @@ void Backend::DrawCounter(RenderCommandList* list, uint32_t value, int32_t x, in
 
 void Backend::Blit(RenderCommandList* list, uint32_t descriptor, RenderFormat target_format) {
   impl_->BlitTo(list, descriptor, target_format);
+}
+
+void Backend::Present(RenderCommandList* list, uint32_t descriptor, RenderFormat target_format) {
+  impl_->PresentTo(list, descriptor, target_format);
 }
 
 void Backend::WriteDump() {

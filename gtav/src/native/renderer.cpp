@@ -9,6 +9,8 @@
 #include "menu.h"
 #include "paths.h"
 #include "shader_compiler.h"
+#include "perf_log.h"
+#include "vulkan_driver.h"
 
 #include <plume_render_interface.h>
 
@@ -455,12 +457,17 @@ class Renderer {
     std::freopen((ExeDir() / "logs" / "stderr.txt").string().c_str(), "w", stderr);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
 #endif
+    perf::LogSystemReport();
 #ifdef _WIN32
+    vulkan_driver::Load();
     if (!CreateNativeWindow()) return false;
 #else
     SDL_RunOnMainThread(
         [](void* self) {
           auto* r = static_cast<Renderer*>(self);
+          // --gtav_vulkan_driver: before any SDL_WINDOW_VULKAN window (SDL loads its Vulkan
+          // library with the first one).
+          vulkan_driver::Load();
           // --gtav_native=on: the emulated GPU presents nothing, so its window is hidden and
           // this one becomes the game window.
           bool on = REXCVAR_GET(gtav_native) == "on";
@@ -563,9 +570,10 @@ class Renderer {
 #endif
     interface_ = plume::CreateVulkanInterface();
     if (!interface_) {
-      REXLOG_ERROR("[native] Plume Vulkan interface creation failed");
+      REXLOG_ERROR("[native] Plume Vulkan interface creation failed ({})", vulkan_driver::Description());
       return false;
     }
+    vulkan_driver::LogReport();
     std::string preferred;
     for (const auto& name : interface_->getDeviceNames()) {
       REXLOG_INFO("[native] Vulkan device: {}", name);
@@ -598,6 +606,7 @@ class Renderer {
 #endif
             kSwapchainFormat, kSwapchainBuffers));
     menu::LoadSettings();
+    menu::LogSettings();
     vsync_ = REXCVAR_GET(gtav_native_vsync);
     swapchain_->setVsyncEnabled(vsync_);
     REXLOG_INFO("[native] init: swap chain created, resizing");
@@ -1212,7 +1221,7 @@ class Renderer {
         list_->setViewports(plume::RenderViewport((fw - vw) * 0.5f, (fh - vh) * 0.5f, vw, vh));
       }
 #endif
-      backend_.Blit(list_, front_descriptor, kSwapchainFormat);
+      backend_.Present(list_, front_descriptor, kSwapchainFormat);
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
       list_->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
 #endif
@@ -1221,6 +1230,7 @@ class Renderer {
     }
     // Frames presented over the last second, drawn in the top-left corner (--gtav_native_fps).
     auto now = std::chrono::steady_clock::now();
+    perf::PerfFrame(now);
     fps_frames_++;
     double fps_elapsed = std::chrono::duration<double>(now - fps_since_).count();
     if (fps_elapsed >= 1.0) {

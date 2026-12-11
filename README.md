@@ -2,6 +2,14 @@ Just want to play the game on Windows, Android, IOS, Mac or Linux? go here https
 
 # GTA V (Xbox 360) recompiled: Windows, Linux, macOS, iPhone and Android
 
+> [!NOTE]
+> **This fork** adds custom GPU drivers (Mesa Turnip / AdrenoTools packages on Android, ICD
+> manifests on PCs), detailed logging (system and Vulkan reports, a performance log, a diagnostics
+> export), graphics settings after [5Pocket-enhanced](https://github.com/XHYN-PH/5Pocket-enhanced)
+> (AMD FSR 1, sharpening, texture filtering, more frame-rate caps) and in-app updates from this
+> fork's GitHub releases. See [docs/FORK_FEATURES.md](docs/FORK_FEATURES.md). The rules below for
+> forks and releases apply to it unchanged.
+
 Grand Theft Auto V for Xbox 360 (Title Update 27), **statically recompiled** from the console's
 PowerPC executable into native code, with a new renderer, for PCs, Macs and phones. Built with
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) v0.10.0.

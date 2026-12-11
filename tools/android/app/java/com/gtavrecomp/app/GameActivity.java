@@ -99,6 +99,8 @@ public class GameActivity extends SDLActivity {
         if (isReleaseLayout(this)) {
             for (String a : RELEASE_ARGS) args.add(a);
         }
+        // Settings & updates (AppSettings): GPU driver, log detail; files/args.txt still wins.
+        args.addAll(AppSettings.gameArgs(this));
         args.add("--gpu_plugin=xenos");
         args.add("--log_file=" + root + "/logs/gtav.log");
         args.add("--log_max_file_size_mb=256");
@@ -129,6 +131,7 @@ public class GameActivity extends SDLActivity {
         }
         args = new ArrayList<>(byName.values());
         Log.i(TAG, "arguments: " + String.join(" ", args));
+        Diagnostics.writeDeviceInfo(this, String.join(" ", args));
         return args.toArray(new String[0]);
     }
 }
