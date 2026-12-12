@@ -86,7 +86,7 @@ jobs:
             cmake ninja-build build-essential g++-13 curl unzip zip rsync autoconf pkg-config nasm \
             libgtk-3-dev libx11-xcb-dev libxss-dev libvulkan-dev \
             libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
-            libasound2-dev libpulse-dev libpipewire-0.3-dev patchelf file
+            libasound2-dev libpulse-dev libpipewire-0.3-dev patchelf file spirv-tools
           # CMake >= 3.25 (the SDK's presets).
           pip3 install --user --upgrade "cmake>=3.28"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
