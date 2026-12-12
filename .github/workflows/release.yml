@@ -7,7 +7,8 @@
 # clean"). The upstream release scan (tools/release/scan_release.sh) needs game files to compare
 # against and cannot run here; run it on a machine with your discs before announcing a release.
 #
-# Triggers: pushing a tag v* (makes a GitHub release with the files), or "Run workflow" by hand
+# Triggers: publishing a release on GitHub (Releases > Draft a new release, tag v...), pushing a tag
+# v* (makes a GitHub release with the files), or "Run workflow" by hand
 # (the files are kept as a workflow artifact, plus a release when a tag name is given).
 #
 # Signing: Android installs an update only over an app signed with the same key. Add the repository
@@ -19,6 +20,8 @@ name: Build downloads
 on:
   push:
     tags: ["v*"]
+  release:        # a release made on GitHub's website: build and attach the files to it
+    types: [published]
   pull_request:   # build check only (no release)
   workflow_dispatch:
     inputs:
