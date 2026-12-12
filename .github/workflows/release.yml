@@ -103,11 +103,11 @@ jobs:
           git -C rexglue-sdk/thirdparty/sdl3 apply ../../../sdl3-gtav.patch
           git -C rexglue-sdk/thirdparty/FFmpeg apply ../../../ffmpeg-gtav.patch
           mkdir -p thirdparty
-          git clone --recursive https://github.com/renderbag/plume thirdparty/plume
+          git clone https://github.com/renderbag/plume thirdparty/plume
           git -C thirdparty/plume checkout "$PLUME_COMMIT"
           git -C thirdparty/plume submodule update --init --recursive
           git -C thirdparty/plume apply ../../plume-gtav.patch
-          git clone --recursive https://github.com/hedge-dev/XenosRecomp thirdparty/XenosRecomp
+          git clone https://github.com/hedge-dev/XenosRecomp thirdparty/XenosRecomp
           git -C thirdparty/XenosRecomp checkout "$XENOSRECOMP_COMMIT"
           git -C thirdparty/XenosRecomp submodule update --init --recursive
           git -C thirdparty/XenosRecomp apply ../../xenosrecomp-gtav.patch
