@@ -163,6 +163,11 @@ jobs:
             "-DCMAKE_CXX_FLAGS=$map"
           cmake --build build-launcher -j "$JOBS"
 
+      - uses: actions/setup-java@v4   # build_apk.sh: javac --release 17
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Android SDK and NDK
         shell: bash
         run: |
@@ -207,6 +212,8 @@ jobs:
           set -x
           BUILD=$PWD/build/android-dll EXTRA_CMAKE_ARGS="-DGTAV_GAME_DLL=ON -DGTAV_HOST_REXGLUE=$PWD/rexglue-sdk/out/install/linux-amd64/bin/rexglue" \
             tools/android/build_game.sh all
+          # The APK first with its output visible (make_shell.sh rebuilds it quietly).
+          RELEASE=1 tools/android/build_apk.sh
           tools/android/make_shell.sh "$PWD/dist/android"
           rm -f "$RUNNER_TEMP/release.keystore"
 
