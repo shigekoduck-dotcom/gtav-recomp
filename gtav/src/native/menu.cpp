@@ -4,6 +4,7 @@
 #include <TargetConditionals.h>
 #endif
 #include "touch_controls.h"
+#include "vulkan_driver.h"
 
 #include "paths.h"
 
@@ -12,6 +13,7 @@
 #include <rex/logging.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
@@ -49,6 +51,16 @@ constexpr const char* kSettings[] = {
     "gtav_native_exact_cache",
     "gtav_native_texture_recheck_frames",
     "gtav_touch_controls",
+    // Graphics (after 5Pocket-enhanced's Picture / Display settings).
+    "gtav_native_scaler",
+    "gtav_native_sharpness",
+    "gtav_native_force_anisotropy",
+    "gtav_native_lod_bias",
+    "gtav_native_texture_min_lod",
+    "gtav_native_render_scale",
+    "gtav_native_coarse_shading",
+    // Diagnostics.
+    "gtav_perf_log_seconds",
 };
 
 std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
@@ -141,6 +153,95 @@ ImGuiKey ToImGui(Key key) {
   return ImGuiKey_None;
 }
 
+// A combo over fixed values of one cvar; `values` and `labels` have `count` entries. A value set
+// elsewhere (command line) shows as the last, extra label.
+bool ValueCombo(const char* label, const char* name, const char* const* values, const char* const* labels,
+                int count, const char* help) {
+  std::string now = rex::cvar::GetFlagByName(name);
+  int choice = count;
+  for (int i = 0; i < count; i++) {
+    // Numeric cvars print as "0.750000" or "4": compare as numbers when both parse.
+    char* end = nullptr;
+    double a = std::strtod(now.c_str(), &end);
+    bool numeric = end && *end == '\0' && !now.empty();
+    if (now == values[i] || (numeric && std::abs(a - std::atof(values[i])) < 1e-4)) choice = i;
+  }
+  std::vector<const char*> items(labels, labels + count);
+  items.push_back("Custom (command line)");
+  ImGui::SetNextItemWidth(260.0f * g_scale);
+  bool changed = false;
+  if (ImGui::Combo(label, &choice, items.data(), choice == count ? count + 1 : count) && choice < count) {
+    rex::cvar::SetFlagByName(name, values[choice]);
+    changed = true;
+  }
+  if (help && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+  return changed;
+}
+
+// Picture settings, after 5Pocket-enhanced's (Scaler, FSR sharpness, Render resolution, texture
+// filtering and mip detail), mapped onto this renderer's cvars.
+void BuildGraphics(bool& changed) {
+  ImGui::Separator();
+  ImGui::TextUnformatted("Graphics");
+  {
+    static const char* const values[] = {"bilinear", "fsr", "sharp", "nearest"};
+    static const char* const labels[] = {"Bilinear (default)", "AMD FSR 1", "Sharpened", "Nearest"};
+    changed |= ValueCombo("Scaler", "gtav_native_scaler", values, labels, 4,
+                          "How the game's 1280x720 picture is scaled to your screen.\n"
+                          "AMD FSR 1: edge-adaptive upscaling (crisper edges).\n"
+                          "Sharpened: bilinear plus contrast-adaptive sharpening (strength below).\n"
+                          "Nearest: blocky pixels, no filtering.");
+  }
+  if (rex::cvar::GetFlagByName("gtav_native_scaler") == "sharp") {
+    float sharp = float(std::atof(rex::cvar::GetFlagByName("gtav_native_sharpness").c_str()));
+    ImGui::SetNextItemWidth(200.0f * g_scale);
+    if (ImGui::SliderFloat("Sharpness", &sharp, 0.0f, 1.0f, "%.2f")) {
+      rex::cvar::SetFlagByName("gtav_native_sharpness", std::to_string(sharp));
+      changed = true;
+    }
+  }
+  {
+    static const char* const values[] = {"0", "2", "4", "8", "16"};
+    static const char* const labels[] = {"As the game asks (default)", "2x anisotropic", "4x anisotropic",
+                                         "8x anisotropic", "16x anisotropic"};
+    changed |= ValueCombo("Texture filtering", "gtav_native_force_anisotropy", values, labels, 5,
+                          "Anisotropic filtering on every smoothly filtered texture: sharper roads and ground at "
+                          "an angle, a little more GPU time.\nChanging it many times in one session can use up "
+                          "sampler slots: restart if textures look wrong.");
+  }
+  {
+    static const char* const values[] = {"0", "1", "2"};
+    static const char* const labels[] = {"Full (default on PC)", "Half (less memory bandwidth)", "Quarter"};
+    changed |= ValueCombo("Texture detail", "gtav_native_texture_min_lod", values, labels, 3,
+                          "Skips the largest mip levels of textures: blurrier, but much less memory bandwidth "
+                          "(helps phones).");
+  }
+  {
+    static const char* const values[] = {"-1", "-0.5", "0", "0.5", "1"};
+    static const char* const labels[] = {"Sharpest (-1)", "Sharper (-0.5)", "Default (0)", "Softer (+0.5)",
+                                         "Softest (+1)"};
+    changed |= ValueCombo("Mip detail (LOD bias)", "gtav_native_lod_bias", values, labels, 5,
+                          "Shifts which mip level textures use: sharper costs bandwidth and can shimmer.\n"
+                          "No effect on Apple devices (MoltenVK).");
+  }
+  {
+    static const char* const values[] = {"1", "0.85", "0.75", "0.667", "0.5"};
+    static const char* const labels[] = {"100%", "85%", "75% (phone default)", "67%", "50%"};
+    changed |= ValueCombo("Render resolution", "gtav_native_render_scale", values, labels, 5,
+                          "The 3D scene's resolution before scaling (applied at the next start). Lower = faster; "
+                          "pair it with AMD FSR 1 above.\nNeeds shaders made with the scale constant "
+                          "(phone builds have it).");
+  }
+  {
+    static const char* const values[] = {"0", "1", "2"};
+    static const char* const labels[] = {"Off (every pixel)", "2x1", "2x2"};
+    changed |= ValueCombo("Coarse shading", "gtav_native_coarse_shading", values, labels, 3,
+                          "Shades the 3D scene at a coarser rate (VK_KHR_fragment_shading_rate): cheaper than a "
+                          "lower resolution, edges stay sharp. GPUs without the extension ignore it.");
+  }
+  ImGui::TextDisabled("GPU driver: %s", vulkan_driver::Description().c_str());
+}
+
 void Build(uint32_t fps, double frame_ms) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
   // Centred: the screen's sides are under the rounded corners and the notch.
@@ -167,11 +268,16 @@ void Build(uint32_t fps, double frame_ms) {
 
   bool changed = false;
   int limit = std::atoi(rex::cvar::GetFlagByName("gtav_fps_limit").c_str());
-  int choice = limit == 30 ? 0 : limit == 60 ? 1 : limit <= 0 ? 2 : 3;
-  const char* limits[] = {"30 (the game's own limiter)", "60", "Uncapped", "Custom (command line)"};
+  // The caps 5Pocket-enhanced offers (24 / 30 / 40 / 60 / off): 40 is a steady middle on phones
+  // with 120 Hz screens (25 ms a frame).
+  static const int kLimits[] = {30, 24, 40, 60, 0};
+  const char* limits[] = {"30 (the game's own limiter)", "24", "40", "60", "Uncapped", "Custom (command line)"};
+  int choice = 5;
+  for (int i = 0; i < 5; i++)
+    if (limit == kLimits[i] || (kLimits[i] == 0 && limit <= 0)) choice = i;
   ImGui::SetNextItemWidth(260.0f * g_scale);
-  if (ImGui::Combo("Frame rate limit", &choice, limits, choice == 3 ? 4 : 3) && choice < 3) {
-    rex::cvar::SetFlagByName("gtav_fps_limit", choice == 0 ? "30" : choice == 1 ? "60" : "0");
+  if (ImGui::Combo("Frame rate limit", &choice, limits, choice == 5 ? 6 : 5) && choice < 5) {
+    rex::cvar::SetFlagByName("gtav_fps_limit", std::to_string(kLimits[choice]));
     changed = true;
   }
 
@@ -185,6 +291,7 @@ void Build(uint32_t fps, double frame_ms) {
   };
   check("VSync", "gtav_native_vsync", "Wait for the display refresh: no tearing, fps capped at the refresh rate.");
   check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
+  BuildGraphics(changed);
   ImGui::Separator();
   ImGui::TextUnformatted("Accuracy");
   check("Per-pixel sun shadows", "gtav_native_tile_penumbra_all",
@@ -220,6 +327,15 @@ void Build(uint32_t fps, double frame_ms) {
   }
   ImGui::Separator();
   check("Touch controls", "gtav_touch_controls", "The on-screen gamepad (hidden while a controller is connected).");
+  ImGui::Separator();
+  ImGui::TextUnformatted("Diagnostics");
+  {
+    static const char* const values[] = {"0", "10", "30", "60"};
+    static const char* const labels[] = {"Off", "Every 10 s", "Every 30 s (default)", "Every 60 s"};
+    changed |= ValueCombo("Performance log", "gtav_perf_log_seconds", values, labels, 4,
+                          "Writes FPS, frame-time percentiles (1% / 0.1% lows), slow frames and the device's "
+                          "thermal state to the log (logs/gtav.log). Attach it when you report a problem.");
+  }
   ImGui::TextDisabled("Controller: RB + Back opens/closes this menu; D-pad + A to change, B to close.");
   if (changed) SaveSettings();
   ImGui::End();
@@ -265,6 +381,12 @@ void LoadSettings() {
       continue;
     if (rex::cvar::SetFlagByName(name, value)) REXLOG_INFO("[native] setting {} = {} (gtav_settings.ini)", name, value);
   }
+}
+
+void LogSettings() {
+  std::string all;
+  for (const char* name : kSettings) all += fmt::format(" {}={}", name, rex::cvar::GetFlagByName(name));
+  REXLOG_INFO("[native] settings in effect:{}", all);
 }
 
 ImDrawData* Frame(uint32_t w, uint32_t h, uint32_t fps, double frame_ms) {

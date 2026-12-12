@@ -85,7 +85,7 @@ public class SetupActivity extends Activity {
         // installed: to choose a newer pack (README: objects missing -> Build for Android again).
         boolean again = getIntent() != null && getIntent().getBooleanExtra(EXTRA_SETUP, false);
         if (!again && packCurrent() == null && nativeIsDataInstalled(home().getAbsolutePath())) {
-            startGame();
+            startGameAfterUpdateCheck();
             return;
         }
         for (int i = 0; i < 4; i++) {
@@ -96,7 +96,7 @@ public class SetupActivity extends Activity {
         refresh();
     }
 
-    private static final String EXTRA_SETUP = "com.gtavrecomp.app.SETUP";
+    static final String EXTRA_SETUP = "com.gtavrecomp.app.SETUP";
 
     /** The launcher shortcut "Run setup again" (dynamic, so the APK needs no resources). */
     private void addSetupShortcut() {
@@ -112,7 +112,15 @@ public class SetupActivity extends Activity {
                 .setLongLabel("Run setup again (new game pack)")
                 .setIntent(i)
                 .build();
-            sm.setDynamicShortcuts(java.util.Collections.singletonList(info));
+            Intent s = new Intent(this, SettingsActivity.class)
+                .setAction(Intent.ACTION_MAIN)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
+            android.content.pm.ShortcutInfo settings = new android.content.pm.ShortcutInfo.Builder(this, "settings")
+                .setShortLabel("Settings & updates")
+                .setLongLabel("Settings, GPU driver, updates, logs")
+                .setIntent(s)
+                .build();
+            sm.setDynamicShortcuts(java.util.Arrays.asList(info, settings));
         } catch (Exception e) {
             Log.w(TAG, "shortcut: " + e);
         }
@@ -198,6 +206,11 @@ public class SetupActivity extends Activity {
             row.addView(pickedText[i]);
             box.addView(row);
         }
+        Button settings = new Button(this);
+        settings.setText("Settings, GPU driver & updates...");
+        settings.setAllCaps(false);
+        settings.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        box.addView(settings);
         install = new Button(this);
         install.setText("Install");
         install.setOnClickListener(v -> onInstall());
@@ -408,6 +421,36 @@ public class SetupActivity extends Activity {
     private void startGame() {
         startActivity(new Intent(this, GameActivity.class));
         finish();
+    }
+
+    /**
+     * The installed game starts right away, except once a day (Settings: "Check when the app
+     * opens"), when the fork's GitHub releases are asked for a newer APK first.
+     */
+    private void startGameAfterUpdateCheck() {
+        if (!Updater.autoCheckDue(this)) {
+            startGame();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.rgb(16, 20, 24));
+        box.addView(text("Checking for updates...", 16));
+        setContentView(box);
+        new Thread(() -> {
+            Updater.Update u = null;
+            try {
+                u = Updater.check(this);
+            } catch (Exception e) {
+                Log.w(TAG, "update check: " + e.getMessage());
+            }
+            final Updater.Update found = u;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (found == null) startGame();
+                else Updater.offer(this, found, this::startGame);
+            });
+        }, "gtav-update-check").start();
     }
 
     private void message(String title, String text) {

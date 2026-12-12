@@ -21,6 +21,8 @@ void OnKey(Key key, bool down);
 
 // Applies gtav_settings.ini (next to the exe) over the command line. Once, before the first frame.
 void LoadSettings();
+// Logs every setting the menu shows with its value in effect (bug reports).
+void LogSettings();
 
 // Render thread: sets one of the menu's settings as its controls do (logs/menu_set test hook).
 void TestSet(const std::string& name, const std::string& value);

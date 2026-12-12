@@ -77,6 +77,8 @@ class Backend {
 
   // Draws `descriptor` (a 2D texture in the heap) over the bound framebuffer.
   void Blit(plume::RenderCommandList* list, uint32_t descriptor, plume::RenderFormat target_format);
+  // As Blit, through the --gtav_native_scaler present scaler (FSR 1, sharpening, nearest).
+  void Present(plume::RenderCommandList* list, uint32_t descriptor, plume::RenderFormat target_format);
 
   // Draws `value` as an on-screen counter with its top-left corner at (x, y).
   void DrawCounter(plume::RenderCommandList* list, uint32_t value, int32_t x, int32_t y, uint32_t scale,
