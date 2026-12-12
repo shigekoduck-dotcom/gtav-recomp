@@ -113,8 +113,9 @@ jobs:
           git -C thirdparty/XenosRecomp apply ../../xenosrecomp-gtav.patch
           tools/android/build_adrenotools.sh
 
-      - name: Cache SDK builds
-        uses: actions/cache@v4
+      - name: Restore SDK builds
+        id: sdkcache
+        uses: actions/cache/restore@v4
         with:
           path: |
             rexglue-sdk/out/install/linux-amd64
@@ -192,6 +193,15 @@ jobs:
           if [ -f rexglue-sdk/out/install/android-arm64/lib/librexruntime.so ]; then echo "cached"; exit 0; fi
           tools/android/build_sdk.sh all
           rm -rf rexglue-sdk/out/build/android-arm64
+
+      - name: Save SDK builds   # also when a later step fails, so a re-run skips the SDKs
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            rexglue-sdk/out/install/linux-amd64
+            rexglue-sdk/out/install/android-arm64
+          key: ${{ steps.sdkcache.outputs.cache-primary-key }}
 
       - name: Build the Android shell (no game code) and the APK
         shell: bash
