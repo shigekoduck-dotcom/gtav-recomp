@@ -1,0 +1,260 @@
+# Builds this fork's player downloads on GitHub: the Linux package (gtav-recomp-linux-x64.tar.gz,
+# which also carries the Android step: android/GTAV.apk and what Build for Android links against)
+# and the Android APK on its own (GTAV.apk, for the in-app updater).
+#
+# Nothing from the game is involved: the runner has no discs, no game files, no generated code and
+# no shaders, so the downloads are the same "empty" shells upstream publishes (README, "Keeping it
+# clean"). The upstream release scan (tools/release/scan_release.sh) needs game files to compare
+# against and cannot run here; run it on a machine with your discs before announcing a release.
+#
+# Triggers: pushing a tag v* (makes a GitHub release with the files), or "Run workflow" by hand
+# (the files are kept as a workflow artifact, plus a release when a tag name is given).
+#
+# Signing: Android installs an update only over an app signed with the same key. Add the repository
+# secrets APK_KEYSTORE_BASE64 (base64 of a .jks/.keystore), APK_KEYSTORE_PASS and APK_KEY_ALIAS
+# (Settings > Secrets and variables > Actions). Without them every run signs with a new throwaway
+# key and phones must uninstall before installing the next build.
+name: Build downloads
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:   # build check only (no release)
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. v0.5.0-fork.1 (empty: build only, no release)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark the release as a pre-release (test build)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-downloads-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Third-party pins (docs/MAC_THEN_ANDROID_PLAN.md): the patches are made against exactly these.
+  REXGLUE_SDK_COMMIT: f5337cd
+  PLUME_COMMIT: 0ce184b
+  XENOSRECOMP_COMMIT: 990d03b
+  LLVM_RELEASE: "19.1.5"
+  JOBS: "4"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04   # glibc 2.35: the portable baseline of the upstream Linux release
+    timeout-minutes: 360
+    steps:
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          tag="${{ github.event.inputs.tag }}"
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then tag="${GITHUB_REF_NAME}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          name="${tag#v}"
+          [ -n "$name" ] || name="0.5.0-fork.ci${GITHUB_RUN_NUMBER}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "version $name (code $((100 + GITHUB_RUN_NUMBER))), tag '${tag}'"
+
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          # The upstream portable-build toolchain (tools/release/compat/Dockerfile): clang 20 + GCC 13 libstdc++.
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 20
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 \
+            cmake ninja-build build-essential g++-13 curl unzip zip rsync autoconf pkg-config nasm \
+            libgtk-3-dev libx11-xcb-dev libxss-dev libvulkan-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev patchelf file
+          # CMake >= 3.25 (the SDK's presets).
+          pip3 install --user --upgrade "cmake>=3.28"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned sources and apply patches
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/rexglue/rexglue-sdk rexglue-sdk
+          git -C rexglue-sdk checkout "$REXGLUE_SDK_COMMIT"
+          git -C rexglue-sdk submodule update --init --recursive --depth 1 || \
+            git -C rexglue-sdk submodule update --init --recursive
+          git -C rexglue-sdk apply ../rexglue-sdk-gtav-linux.patch
+          git -C rexglue-sdk/thirdparty/sdl3 apply ../../../sdl3-gtav.patch
+          git -C rexglue-sdk/thirdparty/FFmpeg apply ../../../ffmpeg-gtav.patch
+          mkdir -p thirdparty
+          git clone --recursive https://github.com/renderbag/plume thirdparty/plume
+          git -C thirdparty/plume checkout "$PLUME_COMMIT"
+          git -C thirdparty/plume submodule update --init --recursive
+          git -C thirdparty/plume apply ../../plume-gtav.patch
+          git clone --recursive https://github.com/hedge-dev/XenosRecomp thirdparty/XenosRecomp
+          git -C thirdparty/XenosRecomp checkout "$XENOSRECOMP_COMMIT"
+          git -C thirdparty/XenosRecomp submodule update --init --recursive
+          git -C thirdparty/XenosRecomp apply ../../xenosrecomp-gtav.patch
+          tools/android/build_adrenotools.sh
+
+      - name: Cache SDK builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            rexglue-sdk/out/install/linux-amd64
+            rexglue-sdk/out/install/android-arm64
+          key: sdk-${{ env.REXGLUE_SDK_COMMIT }}-${{ hashFiles('rexglue-sdk-gtav-linux.patch', 'sdl3-gtav.patch', 'ffmpeg-gtav.patch') }}-v1
+
+      - name: Build the SDK (Linux)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [ -f rexglue-sdk/out/install/linux-amd64/lib/librexruntime.so ]; then echo "cached"; exit 0; fi
+          map="-ffile-prefix-map=$PWD/="
+          cmake -S rexglue-sdk -B rexglue-sdk/out/build/linux-amd64 -G "Ninja Multi-Config" \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            "-DCMAKE_C_FLAGS=-march=x86-64-v2 $map" "-DCMAKE_CXX_FLAGS=-march=x86-64-v2 $map" -DCMAKE_CXX_STANDARD=23 \
+            "-DCMAKE_CONFIGURATION_TYPES=Release" \
+            -DCMAKE_INSTALL_PREFIX=$PWD/rexglue-sdk/out/install/linux-amd64 -DSDL_X11_XSCRNSAVER=OFF \
+            -DREXGLUE_BUILD_TESTS=OFF
+          cmake --build rexglue-sdk/out/build/linux-amd64 --config Release -j "$JOBS"
+          cmake --install rexglue-sdk/out/build/linux-amd64 --config Release
+          rm -rf rexglue-sdk/out/build/linux-amd64
+
+      - name: Build XenosRecomp
+        shell: bash
+        run: |
+          set -euxo pipefail
+          map="-ffile-prefix-map=$PWD/="
+          cmake -S thirdparty/XenosRecomp -B build/xenosrecomp -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 "-DCMAKE_C_FLAGS=$map" "-DCMAKE_CXX_FLAGS=$map" \
+            -DBUILD_SHARED_LIBS=OFF
+          cmake --build build/xenosrecomp --target XenosRecomp -j "$JOBS"
+
+      - name: Build gtav_fast and the launcher (Linux)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sdk=$PWD/rexglue-sdk/out/install/linux-amd64
+          map="-ffile-prefix-map=$PWD/="
+          cmake -S gtav -B build-dll -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_LINKER=ld.lld-20 \
+            "-DCMAKE_C_FLAGS=$map" "-DCMAKE_CXX_FLAGS=$map" \
+            -DGTAV_GAME_DLL=ON -Drexglue_DIR=$sdk/lib/cmake/rexglue -DSDL3_DIR=$sdk/lib/cmake/SDL3 \
+            -DGTAV_XR_BIN=$PWD/build/xenosrecomp/XenosRecomp/XenosRecomp
+          cmake --build build-dll -j "$JOBS"
+          cmake -S loader -B build-launcher -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-20 \
+            "-DCMAKE_CXX_FLAGS=$map"
+          cmake --build build-launcher -j "$JOBS"
+
+      - name: Android SDK and NDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sdk="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          mgr="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          ndk=$("$mgr" --list 2>/dev/null | grep -oE 'ndk;29\.[0-9.]+' | sort -V | tail -1)
+          [ -n "$ndk" ] || ndk=$("$mgr" --list 2>/dev/null | grep -oE 'ndk;[0-9]+\.[0-9.]+' | sort -V | tail -1)
+          yes | "$mgr" --licenses >/dev/null || true
+          "$mgr" --install "$ndk" "build-tools;36.0.0" "platforms;android-36" >/dev/null
+          mkdir -p ~/android-tools
+          cat > ~/android-tools/env.sh <<EOF
+          export ANDROID_HOME=$sdk
+          export ANDROID_NDK_HOME=$sdk/ndk/${ndk#ndk;}
+          EOF
+          cat ~/android-tools/env.sh
+
+      - name: Build the SDK (Android)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [ -f rexglue-sdk/out/install/android-arm64/lib/librexruntime.so ]; then echo "cached"; exit 0; fi
+          tools/android/build_sdk.sh all
+          rm -rf rexglue-sdk/out/build/android-arm64
+
+      - name: Build the Android shell (no game code) and the APK
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          KEYSTORE_B64: ${{ secrets.APK_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.APK_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export APK_KEYSTORE="$RUNNER_TEMP/release.keystore" APK_KEYSTORE_PASS="$KEYSTORE_PASS" APK_KEY_ALIAS="$KEY_ALIAS"
+          else
+            echo "::warning::No APK_KEYSTORE_BASE64 secret: this APK is signed with a throwaway key, so it cannot update an earlier install."
+          fi
+          set -x
+          BUILD=$PWD/build/android-dll EXTRA_CMAKE_ARGS="-DGTAV_GAME_DLL=ON -DGTAV_HOST_REXGLUE=$PWD/rexglue-sdk/out/install/linux-amd64/bin/rexglue" \
+            tools/android/build_game.sh all
+          tools/android/make_shell.sh "$PWD/dist/android"
+          rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euxo pipefail
+          curl -fsSL -o /tmp/llvm.tar.xz \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_RELEASE}/LLVM-${LLVM_RELEASE}-Linux-X64.tar.xz"
+          mkdir -p /tmp/llvm && tar -xf /tmp/llvm.tar.xz -C /tmp/llvm --strip-components=1
+          rm /tmp/llvm.tar.xz
+          lic=/tmp/licenses && mkdir -p $lic/third_party
+          curl -fsSL -o $lic/LLVM.txt "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-${LLVM_RELEASE}/llvm/LICENSE.TXT"
+          dxlic=$(ls thirdparty/XenosRecomp/thirdparty/dxc-bin/LICENSE* 2>/dev/null | head -1 || true)
+          if [ -n "$dxlic" ]; then cp "$dxlic" $lic/DirectXShaderCompiler.txt; else
+            curl -fsSL -o $lic/DirectXShaderCompiler.txt https://raw.githubusercontent.com/microsoft/DirectXShaderCompiler/main/LICENSE.TXT; fi
+          cp LICENSE $lic/third_party/GPL-3.0.txt
+          python3 tools/release/make_release_linux.py "$PWD/dist/gtav-recomp-linux-x64" --llvm /tmp/llvm \
+            --android "$PWD/dist/android" --expected tools/release/expected.txt --licenses $lic --tar
+          cp dist/android/GTAV.apk dist/GTAV.apk
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gtav-recomp-${{ steps.version.outputs.name }}
+          path: |
+            dist/GTAV.apk
+            dist/gtav-recomp-linux-x64.tar.gz
+          retention-days: 30
+
+      - name: Release
+        if: steps.version.outputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PRE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease == 'true' }}
+        run: |
+          set -euxo pipefail
+          notes="Built by GitHub Actions from ${GITHUB_SHA::7}. No game is included: you need your own Xbox 360 discs and TU27 (see README).
+
+          - **GTAV.apk**: the Android app (no game code). In the app, Settings & updates checks this repository for newer versions.
+          - **gtav-recomp-linux-x64.tar.gz**: the Linux launcher; it also builds the game pack for this APK (Build for Android).
+
+          A game pack made with an older PC download does not fit this APK: run Build for Android again with this release's PC download."
+          flags=()
+          [ "$PRE" = true ] && flags+=(--prerelease)
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" "${flags[@]}"
+          fi
+          gh release upload "$TAG" dist/GTAV.apk dist/gtav-recomp-linux-x64.tar.gz --clobber
